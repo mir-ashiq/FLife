@@ -9,6 +9,7 @@
 
 ### Added
 
+- Mean stress correction for the uniaxial frequency-domain methods (#80, #90). The mean stress is part of the load, `SpectralData(..., mean_stress=...)`; the correction and the material parameters are given with the S-N curve, `get_life(C, k, mean_stress_correction='Goodman', Su=...)` (also `'Gerber'` with `Su` and `'Morrow'` with `sigma_f`). The life is divided by K**k, which is equal to scaling the PSD by K**2 (Niesłony and Böhm 2016); `psd` and `moments` do not change. The factor K is available as `FLife.mean_stress_factor`.
 - Tests over all frequency-domain methods: each is a `SpectralMethod`, the life scales by K**-k when the PSD is scaled by K**2, only the band-splitting methods accept `PSD_splitting`, and `PSD_splitting=None` uses the splitting of `SpectralData`.
 
 ## 3.0.1 (2026-11-10)

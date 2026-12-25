@@ -1,7 +1,7 @@
-import functools
-
 import numpy as np
 from scipy.integrate import quad
+
+from .mean_stress import mean_stress_factor
 
 
 class SpectralMethod(object):
@@ -21,7 +21,11 @@ class SpectralMethod(object):
 
        .. math:: d = \\frac{\\nu}{C}\\int_0^\\infty s^k\\,p(s)\\,\\mathrm{d}s
 
-       and the fatigue life :math:`T = 1/d`.
+       and the fatigue life :math:`T = 1/d`. A constant mean stress, given with
+       the load, is included here as a factor on the damage if
+       `mean_stress_correction` is selected in :meth:`get_life`, see
+       :func:`FLife.mean_stress_factor`. The PSD, its moments and
+       :math:`p(s)` stay those of the zero-mean process.
 
     A subclass implements :meth:`get_life` and, where the method defines one,
     :meth:`get_PDF`. Only methods that split the PSD into bands take a
@@ -37,35 +41,6 @@ class SpectralMethod(object):
         Mechanical Systems and Signal Processing, 2023,
         https://doi.org/10.1016/j.ymssp.2023.110149
     """
-    def __init_subclass__(cls, **kwargs):
-        """Wrap the `get_life` of every spectral method with the mean stress correction.
-
-        If the :class:`FLife.SpectralData` instance carries a constant mean
-        stress, the equivalent fully reversed process has the one-sided PSD
-        :math:`G_T = K(\\sigma_m)^2\\,G` (Niesłony and Böhm 2016, Eq. 14, see
-        :func:`FLife.mean_stress_factor`). Under the S-N curve
-        :math:`N\\,s^k = C` every spectral method is homogeneous in the scale
-        of the PSD, so :math:`G_T` shortens the life by exactly
-        :math:`K(\\sigma_m)^k` — the correction is applied here, once for all
-        methods, as a factor on the returned life. With no mean stress given
-        (`spectral_data.mean_stress_factor is None`) `get_life` is returned
-        unchanged.
-        """
-        super().__init_subclass__(**kwargs)
-        get_life = cls.__dict__.get('get_life')
-        if get_life is None:
-            return
-
-        @functools.wraps(get_life)
-        def get_life_with_mean_stress(self, C, k, *args, **kwargs_):
-            life = get_life(self, C, k, *args, **kwargs_)
-            K = self.spectral_data.mean_stress_factor
-            if K is not None:
-                life = life / K**k
-            return life
-
-        cls.get_life = get_life_with_mean_stress
-
     def __init__(self, spectral_data):
         """Get needed values from reference object.
 
@@ -94,18 +69,57 @@ class SpectralMethod(object):
         """
         raise NotImplementedError(f'Function <get_PDF> is not available for class {self.__class__.__name__:s}.')
 
-    def get_life(self, C, k):
+    def get_life(self, C, k,
+                 mean_stress_correction=None, Su=None, sigma_f=None):
         """Calculate fatigue life with S-N curve parameters C, k.
 
         :param C: [int,float]
             S-N curve intercept [MPa**k].
         :param k: [int,float]
             S-N curve inverse slope [/].
+        :param mean_stress_correction: str, optional
+            Correction for the mean stress given in :class:`FLife.SpectralData`:
+            'Goodman', 'Gerber' or 'Morrow', see :func:`FLife.mean_stress_factor`.
+            Defaults to None (life for zero mean stress).
+        :param Su: [int,float], optional
+            Ultimate tensile strength [MPa], required by 'Goodman' and 'Gerber'.
+        :param sigma_f: [int,float], optional
+            Fatigue strength coefficient [MPa], required by 'Morrow'.
         :return:
             Estimated fatigue life in seconds.
         :rtype: float
         """
         raise NotImplementedError(f'Function <get_life> is not implemented for class {self.__class__.__name__:s}.')
+
+    def _correct_mean_stress(self, T, k, correction, Su, sigma_f):
+        """Fatigue life corrected for the mean stress of the spectral data.
+
+        With the PSD of the equivalent zero-mean process,
+        :math:`G_T = K(\\sigma_m)^2\\,G`, every cycle amplitude is multiplied by
+        :math:`K` and the damage under :math:`N\\,s^k = C` by :math:`K^k`,
+        see :func:`FLife.mean_stress_factor`.
+
+        :param T: float
+            Fatigue life for zero mean stress.
+        :param k: [int,float]
+            S-N curve inverse slope [/].
+        :param correction: str or None
+            'Goodman', 'Gerber', 'Morrow', or None for no correction.
+        :param Su: [int,float] or None
+            Ultimate tensile strength [MPa].
+        :param sigma_f: [int,float] or None
+            Fatigue strength coefficient [MPa].
+        :return: :math:`T/K^k`, or `T` if `correction` is None.
+        :rtype: float
+        """
+        if correction is None:
+            if Su is not None or sigma_f is not None:
+                raise ValueError('Parameters `Su` and `sigma_f` require `mean_stress_correction` '
+                                 "('Goodman', 'Gerber' or 'Morrow').")
+            return T
+        if self.spectral_data.mean_stress is None:
+            raise ValueError('Parameter `mean_stress_correction` requires `mean_stress` in `SpectralData`.')
+        return T / mean_stress_factor(self.spectral_data.mean_stress, correction, Su=Su, sigma_f=sigma_f)**k
 
     def _damage_intensity_from_PDF(self, C, k, rate, pdf=None):
         """Damage intensity :math:`d = \\nu/C\\int_0^\\infty s^k p(s)\\,\\mathrm{d}s`.

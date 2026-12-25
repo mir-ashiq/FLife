@@ -84,13 +84,22 @@ class ModifiedFuCebon(Narrowband):
         Narrowband.__init__(self, spectral_data)
         self._set_PSD_splitting(PSD_splitting)
 
-    def get_life(self, C, k):
+    def get_life(self, C, k,
+                 mean_stress_correction=None, Su=None, sigma_f=None):
         """Calculate fatigue life with parameters C, k, as defined in [2].
 
         :param C: [int,float]
             S-N curve intercept [MPa**k].
         :param k: [int,float]
             S-N curve inverse slope [/].
+        :param mean_stress_correction: str, optional
+            Correction for the mean stress given in :class:`FLife.SpectralData`:
+            'Goodman', 'Gerber' or 'Morrow', see :func:`FLife.mean_stress_factor`.
+            Defaults to None (life for zero mean stress).
+        :param Su: [int,float], optional
+            Ultimate tensile strength [MPa], required by 'Goodman' and 'Gerber'.
+        :param sigma_f: [int,float], optional
+            Fatigue strength coefficient [MPa], required by 'Morrow'.
         :return:
             Estimated fatigue life in seconds.
         :rtype: float
@@ -125,7 +134,7 @@ class ModifiedFuCebon(Narrowband):
         dNB_large = v0Large * S_large / C
         d = dNB_small + dNB_large
         T = 1 / d
-        return T
+        return self._correct_mean_stress(T, k, mean_stress_correction, Su, sigma_f)
 
     # This method defines no cycle PDF; do not inherit the narrowband one.
     get_PDF = SpectralMethod.get_PDF

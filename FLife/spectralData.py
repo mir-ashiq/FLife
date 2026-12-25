@@ -4,94 +4,6 @@ from scipy import stats
 from .tools import random_gaussian
 import warnings
 
-def mean_stress_factor(mean_stress, correction='Goodman', Su=None, sigma_f=None):
-    """Equivalent-amplitude factor K for a constant mean stress (uniaxial).
-
-    A stationary Gaussian process with a constant mean stress `mean_stress`
-    (:math:`\\sigma_m`) is reduced to the fully reversed one the spectral
-    methods are formulated for by scaling every amplitude with a factor
-    :math:`K(\\sigma_m)`, following Niesłony and Böhm [1]_ (Eq. 14): the
-    one-sided PSD of the equivalent zero-mean process is
-
-    .. math:: G_T(f) = K(\\sigma_m)^2\\,G(f)
-
-    with :math:`K` from the equivalent fully reversed amplitude
-    :math:`\\sigma_{ar} = K\\,\\sigma_a`:
-
-    .. list-table::
-       :header-rows: 1
-
-       * - correction
-         - :math:`K`
-         - material parameter
-       * - Goodman
-         - :math:`(1 - \\sigma_m/S_u)^{-1}`
-         - ultimate strength `Su`
-       * - Gerber
-         - :math:`\\bigl(1 - (\\sigma_m/S_u)^2\\bigr)^{-1}`
-         - ultimate strength `Su`
-       * - Morrow
-         - :math:`(1 - \\sigma_m/\\sigma_f')^{-1}`
-         - fatigue strength coefficient `sigma_f`
-
-    Because spectral moments are linear in the PSD
-    (:math:`m_i = \\int f^i\\,G(f)\\,\\mathrm{d}f`), scaling :math:`G` by
-    :math:`K^2` scales every moment by :math:`K^2`. Under the Basquin curve
-    :math:`N\\,\\sigma_a^k = C` the damage of every cycle then scales by
-    :math:`K^k`, so the whole damage (and the life) carries the correction
-    without any method being changed.
-
-    Assumptions: the PSD describes the zero-mean part of the process and the
-    mean is constant over the whole history. A compressive mean
-    (:math:`\\sigma_m < 0`) is clamped to 0 — no benefit is taken from a
-    compressive mean stress, the conservative common choice; passing the
-    signed value straight into the formulas would *reduce* the equivalent
-    amplitude.
-
-    :param mean_stress: float
-        Constant mean stress :math:`\\sigma_m`, in the units of `Su` or
-        `sigma_f`.
-    :param correction: str
-        'Goodman', 'Gerber' or 'Morrow'.
-    :param Su: float, optional
-        Ultimate tensile strength, required by Goodman and Gerber.
-    :param sigma_f: float, optional
-        Fatigue strength coefficient :math:`\\sigma_f'`, required by Morrow.
-    :returns: :math:`K(\\sigma_m)`, always :math:`\\geq 1`.
-    :rtype: float
-
-    References
-    ----------
-    .. [1] A. Niesłony and T. Böhm. Mean stress effect in multiaxial fatigue
-       criteria. International Journal of Fatigue, 2016,
-       `doi:10.1016/j.ijfatigue.2016.02.031
-       <https://doi.org/10.1016/j.ijfatigue.2016.02.031>`_.
-    """
-    if correction not in ('Goodman', 'Gerber', 'Morrow'):
-        raise ValueError('Parameter `mean_stress_correction` must be one of '
-                         "'Goodman', 'Gerber', 'Morrow'.")
-    sigma_m = float(mean_stress)
-    if sigma_m < 0:
-        # No benefit from a compressive mean: the factor for sigma_m = 0 is 1.
-        sigma_m = 0.
-    if sigma_m == 0.:
-        return 1.
-    if correction == 'Morrow':
-        if sigma_f is None or not sigma_f > 0:
-            raise ValueError("Morrow correction requires a positive `sigma_f` (fatigue strength coefficient).")
-        if sigma_m >= sigma_f:
-            raise ValueError('Morrow correction is not valid for mean stress >= `sigma_f`.')
-        return 1. / (1. - sigma_m / sigma_f)
-    if Su is None or not Su > 0:
-        raise ValueError(f'{correction} correction requires a positive `Su` (ultimate tensile strength).')
-    if sigma_m >= Su:
-        raise ValueError(f'{correction} correction is not valid for mean stress >= `Su`.')
-    if correction == 'Goodman':
-        return 1. / (1. - sigma_m / Su)
-    # Gerber
-    return 1. / (1. - (sigma_m / Su)**2)
-
-
 class SpectralData(object):
     """
     SpectralData object contains data, based on input signal time-history:
@@ -212,16 +124,14 @@ class SpectralData(object):
     >>> print(f'Irregularity factor, higher band:{alpha2_higher_band:.4f}')
     """
 
-    # Class-level defaults so subclasses that never run this class's __init__
-    # (e.g. the multiaxial EquivalentStress) carry no mean stress correction.
+    # Class-level default for subclasses that do not run this __init__
+    # (EquivalentStress created from a SpectralData instance).
     mean_stress = None
-    mean_stress_correction = None
-    mean_stress_factor = None
 
     def __init__(self, input=None, window='hann', nperseg=1280,
                  noverlap=None, psd_trim_length=None, 
                  T=None, fs=None, rg=None,
-                 mean_stress=None, mean_stress_correction=None, Su=None, sigma_f=None,
+                 mean_stress=None,
                  **kwargs):
 
         """Call parent constructor, analyse input and define fatigue life parameters and constants.
@@ -261,6 +171,13 @@ class SpectralData(object):
                 Random generator controls phase of generated time history, when `input` is 'GUI' or 
                 (PSD, frequency vector).
                 Defaults to None.
+        :param mean_stress: int, float, optional
+                Constant mean stress of the load, uniaxial input only. The PSD describes the
+                zero-mean part of the process, so `psd`, `moments` and a generated time history
+                do not depend on it. It is not determined from a time history; if the history
+                has a mean, give it here. The frequency-domain methods use it when a mean stress
+                correction is selected in `get_life`, see :func:`FLife.mean_stress_factor`.
+                Defaults to None.
 
         Attributes
         ----------
@@ -288,26 +205,11 @@ class SpectralData(object):
         ------
         ValueError, for unknown input.
         """
-        # Mean stress correction (#80): the equivalent-amplitude factor
-        # K(sigma_m) is stored on `mean_stress_factor` and applied as a factor
-        # on the damage by the spectral methods (`SpectralMethod.get_life`).
-        # `psd`, `moments` and everything derived from them stay those of the
-        # zero-mean process (G_T = K**2 G, Nieslony & Bohm 2016, Eq. 14).
-        if mean_stress_correction is not None:
-            if mean_stress is None:
-                raise ValueError('Parameter `mean_stress` is required when '
-                                 '`mean_stress_correction` is given.')
-            self.mean_stress_correction = mean_stress_correction
-            self.mean_stress = mean_stress
-            self.mean_stress_factor = mean_stress_factor(
-                mean_stress, correction=mean_stress_correction, Su=Su, sigma_f=sigma_f)
-        elif mean_stress is not None:
-            raise ValueError('Parameter `mean_stress` requires `mean_stress_correction` '
-                             "('Goodman', 'Gerber' or 'Morrow').")
-        else:
-            self.mean_stress_correction = None
-            self.mean_stress = None
-            self.mean_stress_factor = None
+        if mean_stress is not None:
+            mean_stress = float(mean_stress)
+            if not np.isfinite(mean_stress):
+                raise ValueError('Parameter `mean_stress` should be finite.')
+        self.mean_stress = mean_stress
 
         if 'dt' in kwargs:
             warnings.warn('Parameter `dt` has been deprecated since version 1.2 and will be removed in the future.' + 
@@ -362,6 +264,8 @@ class SpectralData(object):
                     # (f, n, n) for one point or (N, f, n, n) for N points, n = 6 (3D) or 3 (2D)
                     if psd.ndim not in (3, 4) or psd.shape[-2:] not in ((6, 6), (3, 3)):
                         raise Exception('Input Error. PSD matrix should be the size of (f,6,6) for 3D stress state or (f,3,3) for 2D stress state')
+                    if self.mean_stress is not None:
+                        raise ValueError('Parameter `mean_stress` is supported for uniaxial input only.')
                     self.multiaxial_psd = (psd, f)
                     self.multipoint = psd.ndim == 4
                     freq_axis = 1 if self.multipoint else 0

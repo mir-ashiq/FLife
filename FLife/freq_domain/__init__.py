@@ -1,3 +1,4 @@
+from .mean_stress import mean_stress_factor
 from .spectral_method import SpectralMethod
 from .dirlik import Dirlik
 from .tovo_benasciutti import TovoBenasciutti

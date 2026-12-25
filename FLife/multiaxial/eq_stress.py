@@ -64,6 +64,9 @@ class EquivalentStress(SpectralData): #equivalentstress
                 Defaults to None.
 
         """
+        if kwargs.get('mean_stress') is not None:
+            raise ValueError('Parameter `mean_stress` is supported for uniaxial input only.')
+
         # Class in instantiated with EquivalentStress(input), input is dictionary or tuple (PSD,freq)
         if isinstance(input, dict) or isinstance(input, tuple):
             SpectralData.__init__(self, input=input, T=T, fs=fs, rg=rg)

@@ -95,7 +95,8 @@ class GaoMoan(JiaoMoan):
         """
         JiaoMoan.__init__(self, spectral_data, PSD_splitting)
         
-    def get_life(self, C, k, bandwidth='vanmarcke'):
+    def get_life(self, C, k, bandwidth='vanmarcke',
+                 mean_stress_correction=None, Su=None, sigma_f=None):
         """Calculate fatigue life with parameters C, k, as defined in [1, 2].
 
         :param C: [int,float];
@@ -110,6 +111,14 @@ class GaoMoan(JiaoMoan):
               for all results in [1].
 
             Used for 2 and 3 bands. Defaults to 'vanmarcke'.
+        :param mean_stress_correction: str, optional
+            Correction for the mean stress given in :class:`FLife.SpectralData`:
+            'Goodman', 'Gerber' or 'Morrow', see :func:`FLife.mean_stress_factor`.
+            Defaults to None (life for zero mean stress).
+        :param Su: [int,float], optional
+            Ultimate tensile strength [MPa], required by 'Goodman' and 'Gerber'.
+        :param sigma_f: [int,float], optional
+            Fatigue strength coefficient [MPa], required by 'Morrow'.
         :return:
             Estimated fatigue life in seconds.
         :rtype: float
@@ -125,7 +134,7 @@ class GaoMoan(JiaoMoan):
             T = self._life_trimodal(C,k, bandwidth)
         else:
             raise Exception('Specify up to tri-modal random process.')
-        return T
+        return self._correct_mean_stress(T, k, mean_stress_correction, Su, sigma_f)
 
     def _life_bimodal(self, C, k, bandwidth='vanmarcke'):
         # -- spectral moments for each narrowband

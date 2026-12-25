@@ -171,7 +171,8 @@ class ZhaoBaker(SpectralMethod):
         return pdf
         
         
-    def get_life(self, C, k, method='method 1', integrate_pdf=False): 
+    def get_life(self, C, k, method='method 1', integrate_pdf=False,
+                 mean_stress_correction=None, Su=None, sigma_f=None): 
         """Calculate fatigue life with parameters C and k, as defined in [2].
 
         :param C: [int,float]
@@ -187,6 +188,14 @@ class ZhaoBaker(SpectralMethod):
         :param integrate_pdf:  boolean
             If true the the fatigue life is estimated by integrating the PDF, 
             Default is false which means that the theoretical equation is used
+        :param mean_stress_correction: str, optional
+            Correction for the mean stress given in :class:`FLife.SpectralData`:
+            'Goodman', 'Gerber' or 'Morrow', see :func:`FLife.mean_stress_factor`.
+            Defaults to None (life for zero mean stress).
+        :param Su: [int,float], optional
+            Ultimate tensile strength [MPa], required by 'Goodman' and 'Gerber'.
+        :param sigma_f: [int,float], optional
+            Fatigue strength coefficient [MPa], required by 'Morrow'.
         :return:
             Estimated fatigue life in seconds.
         :rtype: float
@@ -204,4 +213,4 @@ class ZhaoBaker(SpectralMethod):
                     (1.0-w) * 2**(0.5*k) * gamma(1.0+0.5*k) )
 
         T = float(1.0/d)
-        return T
+        return self._correct_mean_stress(T, k, mean_stress_correction, Su, sigma_f)
