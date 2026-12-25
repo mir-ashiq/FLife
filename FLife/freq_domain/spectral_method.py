@@ -1,3 +1,5 @@
+import functools
+
 import numpy as np
 from scipy.integrate import quad
 
@@ -35,6 +37,35 @@ class SpectralMethod(object):
         Mechanical Systems and Signal Processing, 2023,
         https://doi.org/10.1016/j.ymssp.2023.110149
     """
+    def __init_subclass__(cls, **kwargs):
+        """Wrap the `get_life` of every spectral method with the mean stress correction.
+
+        If the :class:`FLife.SpectralData` instance carries a constant mean
+        stress, the equivalent fully reversed process has the one-sided PSD
+        :math:`G_T = K(\\sigma_m)^2\\,G` (Niesłony and Böhm 2016, Eq. 14, see
+        :func:`FLife.mean_stress_factor`). Under the S-N curve
+        :math:`N\\,s^k = C` every spectral method is homogeneous in the scale
+        of the PSD, so :math:`G_T` shortens the life by exactly
+        :math:`K(\\sigma_m)^k` — the correction is applied here, once for all
+        methods, as a factor on the returned life. With no mean stress given
+        (`spectral_data.mean_stress_factor is None`) `get_life` is returned
+        unchanged.
+        """
+        super().__init_subclass__(**kwargs)
+        get_life = cls.__dict__.get('get_life')
+        if get_life is None:
+            return
+
+        @functools.wraps(get_life)
+        def get_life_with_mean_stress(self, C, k, *args, **kwargs_):
+            life = get_life(self, C, k, *args, **kwargs_)
+            K = self.spectral_data.mean_stress_factor
+            if K is not None:
+                life = life / K**k
+            return life
+
+        cls.get_life = get_life_with_mean_stress
+
     def __init__(self, spectral_data):
         """Get needed values from reference object.
 

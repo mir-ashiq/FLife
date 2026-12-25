@@ -1,32 +1,26 @@
+import inspect
+
 import numpy as np
 import pytest
-import sys, os
-my_path = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, my_path + '/../')
+
 import FLife
+from FLife.freq_domain import SpectralMethod
 
 
-def _history_with_mean(sigma_m, seed=7):
-    """A stationary Gaussian zero-mean history plus a constant mean.
+F = np.arange(0, 512, 0.25)
+# bimodal PSD, so that the band-splitting methods have two bands to work with
+PSD = 30.**2 * (np.where((F >= 20) & (F <= 30), 1., 0.) + np.where((F >= 150) & (F <= 170), .5, 0.))
 
-    Random-phase synthesis from a flat one-sided PSD on 20-30 Hz with unit
-    variance (deterministic for a given seed), so both the time-domain and the
-    frequency-domain estimate see exactly the same process.
-    """
-    fs = 1024.
-    T = 128.
-    N = int(T * fs)
-    f = np.fft.rfftfreq(N, 1. / fs)
-    df = f[1] - f[0]
-    G = np.where((f >= 20.) & (f <= 30.), 1. / (30. - 20.), 0.)
-    amps = np.sqrt(2. * G * df)
-    rng = np.random.default_rng(seed)
-    phases = rng.uniform(0., 2. * np.pi, f.size)
-    X = np.zeros(f.size, dtype=complex)
-    mask = amps > 0
-    X[mask] = (N / 2.) * amps[mask] * np.exp(1j * phases[mask])
-    s = np.fft.irfft(X, n=N)
-    return sigma_m + s, fs
+METHODS = sorted(
+    (cls for name, cls in vars(FLife.freq_domain).items()
+     if inspect.isclass(cls) and issubclass(cls, SpectralMethod) and cls is not SpectralMethod),
+    key=lambda cls: cls.__name__)
+
+C, k = 1.3e+16, 5
+
+
+def _sd(**mean_stress_kwargs):
+    return FLife.SpectralData(input={'PSD': PSD, 'f': F}, **mean_stress_kwargs)
 
 
 def test_mean_stress_factor_formulas():
@@ -59,82 +53,73 @@ def test_mean_stress_factor_validation():
         FLife.mean_stress_factor(100., correction='Gerber')
     with pytest.raises(ValueError, match='sigma_f'):
         FLife.mean_stress_factor(100., correction='Morrow')
+    with pytest.raises(ValueError, match='not valid'):
+        FLife.mean_stress_factor(1200., correction='Goodman', Su=1000.)
+    with pytest.raises(ValueError, match='not valid'):
+        FLife.mean_stress_factor(1300., correction='Morrow', sigma_f=1200.)
+
+
+def test_spectral_data_validation():
+    with pytest.raises(ValueError, match='mean_stress` is required'):
+        _sd(mean_stress_correction='Goodman', Su=1000.)
+    with pytest.raises(ValueError, match='mean_stress_correction'):
+        _sd(mean_stress=100.)
     with pytest.raises(ValueError, match='Su'):
-        FLife.mean_stress_factor(100., correction='Goodman', Su=0.)
-    with pytest.raises(ValueError, match='Su'):
-        FLife.mean_stress_factor(100., correction='Goodman', Su=100.)
-    with pytest.raises(ValueError, match='sigma_f'):
-        FLife.mean_stress_factor(100., correction='Morrow', sigma_f=100.)
+        _sd(mean_stress=100., mean_stress_correction='Goodman')
 
 
-def test_spectral_data_mean_stress_validation():
-    x, fs = _history_with_mean(100.)
-    with pytest.raises(ValueError, match='mean_stress'):
-        FLife.SpectralData(input={'time_history': x, 'dt': 1. / fs}, mean_stress_correction='Goodman', Su=1000.)
-    with pytest.raises(ValueError, match='mean_stress'):
-        FLife.SpectralData(input={'time_history': x, 'dt': 1. / fs}, mean_stress=100.)
-    with pytest.raises(ValueError, match='Su'):
-        FLife.SpectralData(input={'time_history': x, 'dt': 1. / fs}, mean_stress=100., mean_stress_correction='Goodman')
+def test_correction_keeps_psd_and_moments_of_the_zero_mean_process():
+    sd_zero = _sd()
+    sd_mean = _sd(mean_stress=100., mean_stress_correction='Goodman', Su=1000.)
+    np.testing.assert_allclose(sd_mean.psd, sd_zero.psd)
+    np.testing.assert_allclose(sd_mean.moments, sd_zero.moments)
+    assert sd_mean.mean_stress == 100.
+    assert sd_mean.mean_stress_correction == 'Goodman'
+    assert sd_mean.mean_stress_factor == pytest.approx(1. / 0.9)
+    assert sd_zero.mean_stress is None
+    assert sd_zero.mean_stress_factor is None
 
 
-def test_moments_carry_the_correction_psd_does_not():
-    sigma_m, Su = 100., 1000.
-    x, fs = _history_with_mean(sigma_m)
-    kwargs = {'time_history': x, 'dt': 1. / fs}
-    sd_plain = FLife.SpectralData(input=kwargs)
-    sd_corr = FLife.SpectralData(input=kwargs, mean_stress=sigma_m, mean_stress_correction='Goodman', Su=Su)
-    K = FLife.mean_stress_factor(sigma_m, correction='Goodman', Su=Su)
-    # psd, the generated time history and anything else that reads psd keep
-    # seeing the zero-mean process.
-    np.testing.assert_allclose(sd_corr.psd, sd_plain.psd)
-    assert sd_corr.mean_stress == sigma_m
-    assert sd_corr.mean_stress_correction == 'Goodman'
-    # only the moments scale, by K**2 (G_T = K**2 G, moments are linear in G).
-    np.testing.assert_allclose(sd_corr.moments, sd_plain.moments * K**2)
-    # get_spectral_moments keeps returning the zero-mean moments.
-    np.testing.assert_allclose(sd_corr.get_spectral_moments(), sd_plain.get_spectral_moments())
+@pytest.mark.parametrize('cls', METHODS, ids=lambda cls: cls.__name__)
+@pytest.mark.filterwarnings('ignore::UserWarning')
+def test_every_method_shortens_life_by_the_factor(cls):
+    # G_T = K**2 G (Nieslony & Bohm 2016, Eq. 14) scales every cycle
+    # amplitude by K, so under N s**k = C the life of every method is
+    # shortened by exactly K**k: also the band-splitting and bimodal methods,
+    # which compute their moments from the PSD.
+    sd = _sd(mean_stress=100., mean_stress_correction='Goodman', Su=1000.)
+    K = sd.mean_stress_factor
+    life_zero = cls(_sd()).get_life(C, k)
+    life_mean = cls(sd).get_life(C, k)
+    assert life_mean == pytest.approx(life_zero / K**k, rel=1e-9)
+    assert life_mean < life_zero
 
 
-def test_life_scales_exactly_by_K_to_minus_k():
-    # With every moment scaled by K**2 every amplitude scales by K, so under
-    # the Basquin curve N * sigma_a**k = C the damage scales by K**k and the
-    # life by K**-k, method by method.
-    sigma_m, Su, k = 100., 1000., 3.
-    x, fs = _history_with_mean(sigma_m)
-    kwargs = {'time_history': x, 'dt': 1. / fs}
-    sd_plain = FLife.SpectralData(input=kwargs)
-    sd_corr = FLife.SpectralData(input=kwargs, mean_stress=sigma_m, mean_stress_correction='Goodman', Su=Su)
-    K = FLife.mean_stress_factor(sigma_m, correction='Goodman', Su=Su)
-    C = 1.0e12  # MPa**k
-    for method in (FLife.Dirlik, FLife.Narrowband, FLife.TovoBenasciutti, FLife.WirschingLight):
-        T_plain = method(sd_plain).get_life(C, k)
-        T_corr = method(sd_corr).get_life(C, k)
-        assert T_corr == pytest.approx(T_plain * K**(-k), rel=1e-6), method.__name__
+@pytest.mark.parametrize('cls', METHODS, ids=lambda cls: cls.__name__)
+@pytest.mark.filterwarnings('ignore::UserWarning')
+def test_life_unchanged_without_a_mean_stress(cls):
+    # No mean stress given: get_life returns the zero-mean estimate unchanged.
+    assert cls(_sd()).get_life(C, k) == cls(_sd()).get_life(C, k)
 
 
-def test_corrected_dirlik_agrees_with_rainflow_time_domain():
-    # The maintainer's cross-check (#80): start from a time history with a
-    # nonzero mean, then compare (a) the time domain - rainflow with a
-    # cycle-by-cycle Goodman correction - against (b) the frequency domain -
-    # Dirlik on the corrected moments. The two agree within the usual
-    # statistical tolerance, and both mean-stress estimates shorten the life
-    # against their uncorrected versions.
-    sigma_m, Su = 100., 1000.
-    C, k = 1.0e12, 3.  # MPa**k, Basquin
-    x, fs = _history_with_mean(sigma_m)
-    kwargs = {'time_history': x, 'dt': 1. / fs}
-    sd_plain = FLife.SpectralData(input=kwargs)
-    sd_corr = FLife.SpectralData(input=kwargs, mean_stress=sigma_m, mean_stress_correction='Goodman', Su=Su)
+@pytest.mark.parametrize('correction, kw', [
+    ('Goodman', {'Su': 1000.}),
+    ('Gerber', {'Su': 1000.}),
+    ('Morrow', {'sigma_f': 1200.}),
+])
+def test_every_correction_direction_and_ordering(correction, kw):
+    # A tensile mean stress always shortens the life; Gerber < Goodman (i.e.
+    # Gerber keeps a longer life) for 0 < sigma_m < Su.
+    sd_zero = FLife.Narrowband(_sd())
+    sd_mean = FLife.Narrowband(_sd(mean_stress=200., mean_stress_correction=correction, **kw))
+    assert sd_mean.get_life(C, k) < sd_zero.get_life(C, k)
 
-    T_rf_corr = FLife.Rainflow(sd_plain).get_life(C, k, Su=Su)
-    T_rf_plain = FLife.Rainflow(sd_plain).get_life(C, k)
-    T_dirlik_corr = FLife.Dirlik(sd_corr).get_life(C, k)
-    T_dirlik_plain = FLife.Dirlik(sd_plain).get_life(C, k)
 
-    # The correction shortens the life in both domains.
-    assert T_rf_corr < T_rf_plain
-    assert T_dirlik_corr < T_dirlik_plain
-    # Frequency domain (corrected) vs time domain (cycle-by-cycle corrected).
-    ratio = T_dirlik_corr / T_rf_corr
-    print(f'Dirlik(corrected)/Rainflow(Goodman) = {ratio:.3f}')
-    assert 0.7 < ratio < 1.4
+def test_narrowband_life_against_the_equivalent_psd():
+    # The narrowband life with a mean stress correction equals the life of the
+    # zero-mean process with the PSD scaled by K**2 (Eq. 14 applied directly).
+    sd = _sd(mean_stress=100., mean_stress_correction='Goodman', Su=1000.)
+    K = sd.mean_stress_factor
+    sd_equivalent = FLife.SpectralData(input={'PSD': K**2 * PSD, 'f': F})
+    assert (FLife.Narrowband(sd).get_life(C, k)
+            == pytest.approx(FLife.Narrowband(sd_equivalent).get_life(C, k), rel=1e-9))

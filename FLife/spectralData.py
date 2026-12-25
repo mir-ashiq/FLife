@@ -93,12 +93,6 @@ def mean_stress_factor(mean_stress, correction='Goodman', Su=None, sigma_f=None)
 
 
 class SpectralData(object):
-    # Class-level defaults so subclasses that never run this class's __init__
-    # (e.g. the multiaxial EquivalentStress) carry no mean stress correction.
-    mean_stress = None
-    mean_stress_correction = None
-    _mean_stress_factor = None
-
     """
     SpectralData object contains data, based on input signal time-history:
     power spectral density (PSD), spectral moments, spectral band estimators
@@ -218,6 +212,12 @@ class SpectralData(object):
     >>> print(f'Irregularity factor, higher band:{alpha2_higher_band:.4f}')
     """
 
+    # Class-level defaults so subclasses that never run this class's __init__
+    # (e.g. the multiaxial EquivalentStress) carry no mean stress correction.
+    mean_stress = None
+    mean_stress_correction = None
+    mean_stress_factor = None
+
     def __init__(self, input=None, window='hann', nperseg=1280,
                  noverlap=None, psd_trim_length=None, 
                  T=None, fs=None, rg=None,
@@ -288,17 +288,18 @@ class SpectralData(object):
         ------
         ValueError, for unknown input.
         """
-        # Mean stress correction (#80): the factor K(sigma_m) scales the stored
-        # spectral moments (see `mean_stress_factor`). `psd`, the generated
-        # time history and anything else that reads `psd` keep seeing the
-        # zero-mean process; only `moments` carries the correction.
+        # Mean stress correction (#80): the equivalent-amplitude factor
+        # K(sigma_m) is stored on `mean_stress_factor` and applied as a factor
+        # on the damage by the spectral methods (`SpectralMethod.get_life`).
+        # `psd`, `moments` and everything derived from them stay those of the
+        # zero-mean process (G_T = K**2 G, Nieslony & Bohm 2016, Eq. 14).
         if mean_stress_correction is not None:
             if mean_stress is None:
                 raise ValueError('Parameter `mean_stress` is required when '
                                  '`mean_stress_correction` is given.')
             self.mean_stress_correction = mean_stress_correction
             self.mean_stress = mean_stress
-            self._mean_stress_factor = mean_stress_factor(
+            self.mean_stress_factor = mean_stress_factor(
                 mean_stress, correction=mean_stress_correction, Su=Su, sigma_f=sigma_f)
         elif mean_stress is not None:
             raise ValueError('Parameter `mean_stress` requires `mean_stress_correction` '
@@ -306,7 +307,7 @@ class SpectralData(object):
         else:
             self.mean_stress_correction = None
             self.mean_stress = None
-            self._mean_stress_factor = None
+            self.mean_stress_factor = None
 
         if 'dt' in kwargs:
             warnings.warn('Parameter `dt` has been deprecated since version 1.2 and will be removed in the future.' + 
@@ -510,13 +511,6 @@ class SpectralData(object):
         self._moment_cache = {}
         try:
             self.moments = np.ravel(self.get_spectral_moments(self.PSD_splitting, moments=[0,1,2,3,4]))
-            if getattr(self, '_mean_stress_factor', None) is not None:
-                if self.moments.size != 5:
-                    raise ValueError('Mean stress correction is supported for uniaxial input only.')
-                # G_T(f) = K(sigma_m)^2 G(f): every moment scales by K^2 (#80).
-                # `psd` stays the zero-mean process; bandwidth estimators and
-                # nu (ratios of moments) are invariant to a uniform scaling.
-                self.moments = self.moments * self._mean_stress_factor**2
             self.nu, = self.get_nup(self.PSD_splitting)
             self.m_p, = self.get_mp(self.PSD_splitting)
             self.alpha075, = self.get_bandwidth_estimator(self.PSD_splitting, i=0.75)
