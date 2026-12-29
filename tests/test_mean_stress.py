@@ -33,9 +33,20 @@ def test_factor_formulas():
 
 @pytest.mark.parametrize('correction, material', CORRECTIONS)
 def test_zero_and_compressive_mean_give_no_correction(correction, material):
-    # The beneficial effect of a compressive mean is neglected.
+    # The effect of a compressive mean is not applied: beneficial for Goodman
+    # and Morrow, harmful for the symmetric Gerber formula.
     assert FLife.mean_stress_factor(0., correction, **material) == 1.
     assert FLife.mean_stress_factor(-100., correction, **material) == 1.
+
+
+@pytest.mark.parametrize('correction, material, unused', [
+    ('Goodman', {'Su': 1000.}, 'sigma_f'), ('Gerber', {'Su': 1000.}, 'sigma_f'), ('Morrow', {'sigma_f': 1200.}, 'Su')])
+def test_factor_rejects_an_unused_material_parameter(correction, material, unused):
+    with pytest.raises(ValueError, match=f'does not use `{unused}`'):
+        FLife.mean_stress_factor(100., correction, **material, **{unused: 1000.})
+    with pytest.raises(ValueError, match=f'does not use `{unused}`'):
+        FLife.Dirlik(_sd(mean_stress=100.)).get_life(C, k, mean_stress_correction=correction,
+                                                    **material, **{unused: 1000.})
 
 
 @pytest.mark.parametrize('mean_stress', [-100., 0., 100.])

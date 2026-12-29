@@ -36,8 +36,10 @@ def mean_stress_factor(mean_stress, correction='Goodman', Su=None, sigma_f=None)
     - The process is stationary and Gaussian, with a constant mean.
     - `C` and `k` are those of the S-N curve for fully reversed loading
       (R = -1), with `s` the stress amplitude.
-    - A compressive mean (:math:`\\sigma_m < 0`) gives :math:`K = 1`: its
-      beneficial effect is conservatively neglected.
+    - A compressive mean (:math:`\\sigma_m < 0`) gives :math:`K = 1`. For
+      Goodman and Morrow, its beneficial effect is conservatively neglected.
+      The Gerber formula is symmetric in :math:`\\sigma_m` and would give
+      :math:`K > 1`; this harmful effect is not applied.
     - One mean stress is used for all cycles. The means of individual rainflow
       cycles vary around it, which a cycle-by-cycle correction
       (:class:`FLife.Rainflow` with `Su`) includes. The difference is
@@ -51,9 +53,11 @@ def mean_stress_factor(mean_stress, correction='Goodman', Su=None, sigma_f=None)
     :param correction: str
         'Goodman', 'Gerber' or 'Morrow'.
     :param Su: float, optional
-        Ultimate tensile strength, required by Goodman and Gerber.
+        Ultimate tensile strength, required by Goodman and Gerber, not used by
+        Morrow.
     :param sigma_f: float, optional
-        Fatigue strength coefficient :math:`\\sigma_f'`, required by Morrow.
+        Fatigue strength coefficient :math:`\\sigma_f'`, required by Morrow,
+        not used by Goodman and Gerber.
     :return: :math:`K(\\sigma_m) \\geq 1`.
     :rtype: float
 
@@ -73,9 +77,11 @@ def mean_stress_factor(mean_stress, correction='Goodman', Su=None, sigma_f=None)
     if correction not in ('Goodman', 'Gerber', 'Morrow'):
         raise ValueError("Mean stress correction must be 'Goodman', 'Gerber' or 'Morrow'.")
     if correction == 'Morrow':
-        name, strength = 'sigma_f', sigma_f
+        name, strength, unused_name, unused = 'sigma_f', sigma_f, 'Su', Su
     else:
-        name, strength = 'Su', Su
+        name, strength, unused_name, unused = 'Su', Su, 'sigma_f', sigma_f
+    if unused is not None:
+        raise ValueError(f'{correction} correction does not use `{unused_name}`.')
     if strength is None or not strength > 0:
         raise ValueError(f'{correction} correction requires a positive `{name}`.')
     if not mean_stress < strength:
